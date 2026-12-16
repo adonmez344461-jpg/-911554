@@ -1,4 +1,4 @@
-name: Build Android TV APK
+name: Otomatik TV APK Uretici
 on: [push]
 
 jobs:
@@ -10,14 +10,234 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.5'
-      - name: Build Debug APK
-        run: gradle assembleDebug
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: TV-PS4-Gecidi
-          path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Dosyalari Olustur
+        run: |
+          rm -rf app
+          mkdir -p app/src/main/java/com/ornek/tvgateway
+
+          cat << 'EOF' > settings.gradle
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "TVGateway"
+          include ':app'
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > build.gradle
+          plugins {
+              id 'com.android.application' version '8.2.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+          }
+          EOF
+
+          cat << 'EOF' > app/build.gradle
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.ornek.tvgateway'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.ornek.tvgateway"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+          dependencies {
+              implementation 'androidx.core:core-ktx:1.12.0'
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://android.com">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-feature android:name="android.software.leanback" android:required="true" />
+              <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+              <application
+                  android:label="TV PS4 Gecidi"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <service
+                      android:name=".GatewayVpnService"
+                      android:permission="android.permission.BIND_VPN_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.net.VpnService" />
+                      </intent-filter>
+                  </service>
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/ornek/tvgateway/MainActivity.kt
+          package com.ornek.tvgateway
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.Bundle
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import java.net.Inet4Address
+          import java.net.NetworkInterface
+
+          class MainActivity : AppCompatActivity() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER
+                      setPadding(60, 60, 60, 60)
+                  }
+                  val ipText = TextView(this).apply {
+                      text = "TV Ag Gecidi IP:\n${getLocalIp() ?: "Baglanti Yok"}"
+                      textSize = 28f
+                      gravity = Gravity.CENTER
+                  }
+                  val startBtn = Button(this).apply {
+                      text = "AG GECIDINI BASLAT"
+                      textSize = 22f
+                      isFocusable = true
+                      isFocusableInTouchMode = true
+                      requestFocus()
+                      setOnClickListener {
+                          val intent = VpnService.prepare(this@MainActivity)
+                          if (intent != null) startActivityForResult(intent, 0)
+                          else onActivityResult(0, Activity.RESULT_OK, null)
+                      }
+                  }
+                  layout.addView(ipText)
+                  layout.addView(startBtn)
+                  setContentView(layout)
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (resultCode == Activity.RESULT_OK) {
+                      startService(Intent(this, GatewayVpnService::class.java))
+                  }
+              }
+
+              private fun getLocalIp(): String? {
+                  NetworkInterface.getNetworkInterfaces()?.toList()?.forEach { intf ->
+                      intf.inetAddresses?.toList()?.forEach { addr ->
+                          if (!addr.isLoopbackAddress && addr is Inet4Address) return addr.hostAddress
+                      }
+                  }
+                  return null
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/ornek/tvgateway/GatewayVpnService.kt
+          package com.ornek.tvgateway
+
+          import android.content.Intent
+          import android.net.VpnService
+          import android.os.ParcelFileDescriptor
+          import java.io.FileInputStream
+          import java.net.DatagramPacket
+          import java.net.DatagramSocket
+          import java.net.InetAddress
+          import java.nio.ByteBuffer
+          import java.util.concurrent.Executors
+
+          class GatewayVpnService : VpnService() {
+              private var vpnInterface: ParcelFileDescriptor? = null
+              private var isRunning = false
+              private val executor = Executors.newCachedThreadPool()
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (!isRunning) {
+                      isRunning = true
+                      vpnInterface = Builder()
+                          .setSession("TV_PS4_Gateway")
+                          .addAddress("10.0.0.1", 24)
+                          .addDnsServer("1.1.1.1")
+                          .addRoute("0.0.0.0", 0)
+                          .setMtu(1500)
+                          .establish()
+                      executor.execute { processPackets() }
+                  }
+                  return START_STICKY
+              }
+
+              private fun processPackets() {
+                  val fd = vpnInterface?.fileDescriptor ?: return
+                  val inputStream = FileInputStream(fd)
+                  val packetBuffer = ByteBuffer.allocate(32767)
+                  while (isRunning) {
+                      val length = inputStream.read(packetBuffer.array())
+                      if (length > 0) {
+                          packetBuffer.limit(length)
+                          handleIpPacket(packetBuffer)
+                          packetBuffer.clear()
+                      }
+                  }
+              }
+
+              private fun handleIpPacket(packet: ByteBuffer) {
+                  val versionAndIhl = packet.get(0).toInt()
+                  if ((versionAndIhl shr 4) != 4) return
+                  val headerLength = (versionAndIhl and 0x0F) * 4
+                  val protocol = packet.get(9).toInt() and 0xFF
+                  val destIpBytes = ByteArray(4)
+                  packet.position(16)
+                  packet.get(destIpBytes)
+                  val destAddress = InetAddress.getByAddress(destIpBytes)
+
+                  if (protocol == 17) {
+                      val destPort = ((packet.get(headerLength + 2).toInt() and 0xFF) shl 8) or
+                                     (packet.get(headerLength + 3).toInt() and 0xFF)
+                      val udpLength = ((packet.get(headerLength + 4).toInt() and 0xFF) shl 8) or
+                                      (packet.get(headerLength + 5).toInt() and 0xFF)
+                      val payloadLength = udpLength - 8
+                      if (payloadLength > 0) {
+                          val payload = ByteArray(payloadLength)
+                          packet.position(headerLength + 8)
+                          packet.get(payload)
+                          executor.execute {
+                              try {
+                                  val socket = DatagramSocket()
+                                  protect(socket)
